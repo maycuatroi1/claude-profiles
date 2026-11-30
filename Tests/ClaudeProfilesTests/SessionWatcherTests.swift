@@ -111,4 +111,28 @@ final class SessionWatcherTests: XCTestCase {
 
         XCTAssertEqual(events.map(\.session.profileID), ["work"])
     }
+
+    func testMissingTranscriptIsLookedForAgainOnlyAfterAWhile() throws {
+        let sandbox = try Sandbox()
+        let folder = sandbox.root.appendingPathComponent("projects/-tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let watcher = SessionWatcher(projectsDir: sandbox.root.appendingPathComponent("projects"), settle: 0)
+        let session = RunningSession(
+            id: "local_a", profileID: "work", pid: 1, title: "t", cwd: nil, lastActivity: nil, cliSessionID: cli)
+        let start = Date(timeIntervalSince1970: 1_000)
+
+        _ = watcher.poll(["work": [session]], now: start)
+        XCTAssertEqual(watcher.remembered.missing, 1)
+        try write([prompt, assistant("end_turn")], to: folder.appendingPathComponent("\(cli).jsonl"))
+
+        _ = watcher.poll(["work": [session]], now: start.addingTimeInterval(5))
+        XCTAssertNil(watcher.state(of: session), "a miss is not looked for again on every poll")
+
+        _ = watcher.poll(["work": [session]], now: start.addingTimeInterval(40))
+        XCTAssertEqual(watcher.state(of: session), .idle)
+        XCTAssertEqual(watcher.remembered.missing, 0)
+
+        _ = watcher.poll([:], now: start.addingTimeInterval(41))
+        XCTAssertEqual(watcher.remembered.found, 0, "closed sessions are forgotten")
+    }
 }

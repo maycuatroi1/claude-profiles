@@ -65,17 +65,17 @@ enum RunningSessions {
         return found
     }
 
-    static func session(_ id: String, pid: pid_t, profileID: String, dir: URL?) -> RunningSession {
-        let record = dir.flatMap { readJSONObject($0.appendingPathComponent("\(id).json")) } ?? [:]
-        let cwd = (record["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let title = (record["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    static func session(
+        _ id: String, pid: pid_t, profileID: String, dir: URL?, records: SessionRecords = .shared
+    ) -> RunningSession {
+        let record = dir.flatMap { records.read($0.appendingPathComponent("\(id).json")) }
+        let cwd = record?.cwd.flatMap { $0.isEmpty ? nil : $0 }
+        let title = record?.title.flatMap { $0.isEmpty ? nil : $0 }
             ?? cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Untitled session"
-        func date(_ key: String) -> Date? {
-            (record[key] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
-        }
+        func date(_ milliseconds: Double?) -> Date? { milliseconds.map { Date(timeIntervalSince1970: $0 / 1000) } }
         return RunningSession(
-            id: id, profileID: profileID, pid: pid, title: title, cwd: cwd, lastActivity: date("lastActivityAt"),
-            lastFocused: date("lastFocusedAt"), cliSessionID: record["cliSessionId"] as? String)
+            id: id, profileID: profileID, pid: pid, title: title, cwd: cwd, lastActivity: date(record?.lastActivityAt),
+            lastFocused: date(record?.lastFocusedAt), cliSessionID: record?.cliSessionID)
     }
 }
 

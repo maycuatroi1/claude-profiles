@@ -33,8 +33,12 @@ final class SessionWatcher {
     /// How long a new state must hold before it counts: a Stop hook can send
     /// a finished turn back to work.
     var settle: TimeInterval
+    /// How long a transcript that was not found stays unlooked-for: each
+    /// look lists every folder of ~/.claude/projects.
+    var retryMissing: TimeInterval = 30
     private var tracks: [URL: Track] = [:]
     private var transcripts: [String: URL] = [:]
+    private var missing: [String: Date] = [:]
     private let fm = FileManager.default
 
     init(projectsDir: URL = Paths.home.appendingPathComponent(".claude/projects", isDirectory: true), settle: TimeInterval = 4) {
@@ -58,7 +62,7 @@ final class SessionWatcher {
         var events: [Event] = []
         var seen: Set<URL> = []
         for (cli, session) in newest {
-            guard let url = transcript(cli) else { continue }
+            guard let url = transcript(cli, now: now) else { continue }
             seen.insert(url)
             // Not URL.resourceValues: a URL keeps the values it read first.
             guard let attributes = try? fm.attributesOfItem(atPath: url.path) else { continue }
@@ -86,27 +90,47 @@ final class SessionWatcher {
             tracks[url] = track
         }
         tracks = tracks.filter { seen.contains($0.key) }
+        transcripts = transcripts.filter { newest[$0.key] != nil }
+        missing = missing.filter { newest[$0.key] != nil }
         return events
     }
 
     /// Where a session stood at the last poll; nil before its first one.
     func state(of session: RunningSession) -> State? {
-        session.cliSessionID.flatMap(transcript).flatMap { tracks[$0]?.state }
+        session.cliSessionID.flatMap { transcripts[$0] }.flatMap { tracks[$0]?.state }
     }
 
-    /// ~/.claude/projects/<folder>/<cliSessionId>.jsonl, remembered once found.
-    private func transcript(_ cli: String) -> URL? {
+    /// ~/.claude/projects/<folder>/<cliSessionId>.jsonl, remembered once
+    /// found. A miss is remembered too and looked for again after
+    /// `retryMissing`.
+    private func transcript(_ cli: String, now: Date) -> URL? {
         if let url = transcripts[cli], fm.fileExists(atPath: url.path) { return url }
-        guard isUUID(cli), let folders = try? fm.contentsOfDirectory(at: projectsDir, includingPropertiesForKeys: nil)
-        else { return nil }
-        let url = folders.map { $0.appendingPathComponent("\(cli).jsonl") }.first { fm.fileExists(atPath: $0.path) }
+        transcripts[cli] = nil
+        if let since = missing[cli], now.timeIntervalSince(since) < retryMissing { return nil }
+        guard isUUID(cli), let folders = try? fm.contentsOfDirectory(atPath: projectsDir.path) else { return nil }
+        let name = "\(cli).jsonl"
+        guard let folder = folders.first(where: { fm.fileExists(atPath: projectsDir.path + "/" + $0 + "/" + name) })
+        else {
+            missing[cli] = now
+            return nil
+        }
+        missing[cli] = nil
+        let url = projectsDir.appendingPathComponent(folder, isDirectory: true).appendingPathComponent(name)
         transcripts[cli] = url
         return url
     }
 
+    /// How many transcripts are remembered, found or not; the tests read it.
+    var remembered: (found: Int, missing: Int) { (transcripts.count, missing.count) }
+
     /// Where the transcript stands, from its last entry that says so. Reads
     /// from the end, a larger piece each time, up to 4 MB.
     static func tailState(_ url: URL) -> State? {
+        // Up to 4 MB of parsed lines are thrown away at once.
+        autoreleasepool { readTailState(url) }
+    }
+
+    private static func readTailState(_ url: URL) -> State? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd() else { return nil }
