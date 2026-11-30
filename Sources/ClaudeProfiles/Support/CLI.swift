@@ -127,23 +127,26 @@ enum CLI {
         setvbuf(stdout, nil, _IOLBF, 0)
         var first = true
         while true {
-            let open = RunningSessions.list(settings.profiles, instances: ClaudeInstances.list())
-            let events = watcher.poll(open)
-            if first {
-                first = false
-                for session in open.values.flatMap({ $0 }) {
-                    let state = watcher.state(of: session).map { "\($0)" } ?? "no transcript"
-                    print("\(names[session.profileID] ?? session.profileID)  \(state)  \(session.title)")
+            // Without a pool per round the loop keeps every autoreleased object.
+            autoreleasepool {
+                let open = RunningSessions.list(settings.profiles, instances: ClaudeInstances.list())
+                let events = watcher.poll(open)
+                if first {
+                    first = false
+                    for session in open.values.flatMap({ $0 }) {
+                        let state = watcher.state(of: session).map { "\($0)" } ?? "no transcript"
+                        print("\(names[session.profileID] ?? session.profileID)  \(state)  \(session.title)")
+                    }
+                    print("watching; ctrl-c stops")
                 }
-                print("watching; ctrl-c stops")
+                for event in events {
+                    let time = Date().formatted(date: .omitted, time: .standard)
+                    let kind = event.kind == .finished ? "finished" : "asks"
+                    print("\(time)  \(names[event.session.profileID] ?? event.session.profileID)  \(kind)  \(event.session.title)")
+                }
+                // Spinning the run loop keeps NSWorkspace's list of apps current.
+                RunLoop.main.run(until: Date().addingTimeInterval(2))
             }
-            for event in events {
-                let time = Date().formatted(date: .omitted, time: .standard)
-                let kind = event.kind == .finished ? "finished" : "asks"
-                print("\(time)  \(names[event.session.profileID] ?? event.session.profileID)  \(kind)  \(event.session.title)")
-            }
-            // Spinning the run loop keeps NSWorkspace's list of apps current.
-            RunLoop.main.run(until: Date().addingTimeInterval(2))
         }
     }
 

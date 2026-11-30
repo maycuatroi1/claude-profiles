@@ -30,6 +30,8 @@ struct SessionSync {
     var dryRun = false
     /// Which records each profile has held, so a removal there sticks.
     var stateFile = Paths.stateFile
+    /// Parsed records, kept between runs so an unchanged file is not read again.
+    var records = SessionRecords.shared
     private let fm = FileManager.default
 
     struct Endpoint {
@@ -57,7 +59,8 @@ struct SessionSync {
         guard endpoints.count > 1 else { return report }
 
         var state = loadState()
-        let everywhere = Set(endpoints.flatMap { Self.sessionFiles($0.dir) })
+        var held = Dictionary(uniqueKeysWithValues: endpoints.map { ($0.profile.id, Set(Self.sessionFiles($0.dir))) })
+        let everywhere = held.values.reduce(into: Set<String>()) { $0.formUnion($1) }
         for target in endpoints {
             if !dryRun {
                 do { try makePrivateDirectory(target.dir) } catch {
@@ -68,20 +71,28 @@ struct SessionSync {
             let targetRunning = running.contains(target.profile.id)
             let known = Set(state[target.profile.id] ?? [])
             for source in endpoints where source.profile.id != target.profile.id {
-                for name in Self.sessionFiles(source.dir) {
-                    let destination = target.dir.appendingPathComponent(name)
-                    let exists = fm.fileExists(atPath: destination.path)
+                for name in (held[source.profile.id] ?? []).sorted() {
+                    let exists = held[target.profile.id]?.contains(name) == true
                     if !exists && known.contains(name) { continue }
                     if exists && targetRunning { continue }
-                    guard let record = readRecord(source.dir.appendingPathComponent(name), name: name) else { continue }
+                    let destination = target.dir.appendingPathComponent(name)
+                    // Compare the remembered summaries; parse only files that changed.
+                    guard let record = records.read(source.dir.appendingPathComponent(name)), record.accepted(as: name)
+                    else { continue }
                     if exists {
-                        guard let current = readRecord(destination, name: name),
-                            activity(record.object) > activity(current.object)
+                        guard let current = records.read(destination), current.accepted(as: name),
+                            (record.lastActivityAt ?? 0) > (current.lastActivityAt ?? 0)
                         else { continue }
                     }
                     do {
-                        try write(record, crossing: source.account != target.account, to: destination)
+                        // Read the whole record only to copy it, which is rare.
+                        let copied = try autoreleasepool {
+                            try copy(source.dir.appendingPathComponent(name), name: name,
+                                crossing: source.account != target.account, to: destination)
+                        }
+                        guard copied else { continue }
                         if exists { report.updated += 1 } else { report.added += 1 }
+                        if !dryRun { held[target.profile.id, default: []].insert(name) }
                     } catch {
                         report.problems.append("\(name): \(error.localizedDescription)")
                     }
@@ -94,6 +105,7 @@ struct SessionSync {
             }
         }
         if !dryRun { saveState(state) }
+        for endpoint in endpoints { records.prune(endpoint.dir, keeping: Set(Self.sessionFiles(endpoint.dir))) }
         return report
     }
 
@@ -103,33 +115,17 @@ struct SessionSync {
         return Endpoint(profile: profile, account: account, dir: dir)
     }
 
-    private struct Record {
-        let data: Data
-        let object: [String: Any]
-    }
-
-    /// A record Claude would accept: a regular file whose sessionId matches its
-    /// name and that carries createdAt and lastActivityAt.
-    private func readRecord(_ url: URL, name: String) -> Record? {
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+    /// Copies the record at `source` to `destination` if it still is one
+    /// Claude would accept; false when it no longer is.
+    private func copy(_ source: URL, name: String, crossing: Bool, to destination: URL) throws -> Bool {
+        guard let values = try? source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
             values.isRegularFile == true, values.isSymbolicLink != true,
-            let data = try? Data(contentsOf: url),
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-            let sessionID = object["sessionId"] as? String, "\(sessionID).json" == name,
-            object["createdAt"] is NSNumber, object["lastActivityAt"] is NSNumber
-        else { return nil }
-        return Record(data: data, object: object)
-    }
-
-    private func activity(_ object: [String: Any]) -> Double {
-        (object["lastActivityAt"] as? NSNumber)?.doubleValue ?? 0
-    }
-
-    private func write(_ record: Record, crossing: Bool, to destination: URL) throws {
-        guard !dryRun else { return }
-        var data = record.data
-        if crossing, record.object["bridgeSessionIds"] != nil {
-            var object = record.object
+            var data = try? Data(contentsOf: source),
+            var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            SessionRecord(object).accepted(as: name)
+        else { return false }
+        guard !dryRun else { return true }
+        if crossing, object["bridgeSessionIds"] != nil {
             object.removeValue(forKey: "bridgeSessionIds")
             data = try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
         }
@@ -145,6 +141,7 @@ struct SessionSync {
             try? fm.removeItem(at: temp)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
+        return true
     }
 
     private func loadState() -> [String: [String]] {

@@ -115,7 +115,7 @@ final class AppModel: ObservableObject {
         let profiles = self.profiles
         let runningIDs = Set(running.keys)
         Task.detached(priority: .utility) {
-            let report = SessionSync().run(profiles, running: runningIDs)
+            let report = autoreleasepool { SessionSync().run(profiles, running: runningIDs) }
             await MainActor.run {
                 self.lastSync = (Date(), report)
                 self.syncing = false
@@ -128,6 +128,10 @@ final class AppModel: ObservableObject {
     /// Every few seconds: which sessions are open, and which of them just
     /// finished or asked something.
     private func watchSessions() {
+        autoreleasepool { pollSessions() }
+    }
+
+    private func pollSessions() {
         let instances = ClaudeInstances.list()
         let open = RunningSessions.list(profiles, instances: instances)
         if open != sessions { sessions = open }

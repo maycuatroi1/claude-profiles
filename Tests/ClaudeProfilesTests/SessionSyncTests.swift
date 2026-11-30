@@ -8,6 +8,7 @@ final class SessionSyncTests: XCTestCase {
     var work: Profile!
     var personalDir: URL!
     var workDir: URL!
+    var records: SessionRecords!
 
     override func setUpWithError() throws {
         sandbox = try Sandbox()
@@ -16,10 +17,12 @@ final class SessionSyncTests: XCTestCase {
             "work", account: accountB, orgs: [orgB: "2026-10-05T07:00:00Z", oldOrg: "2025-01-01T00:00:00Z"])
         personalDir = sandbox.sessionsDir("personal", account: accountA, org: orgA)
         workDir = sandbox.sessionsDir("work", account: accountB, org: orgB)
+        records = SessionRecords()
     }
 
     private func sync(running: Set<String> = [], dryRun: Bool = false, profiles: [Profile]? = nil) -> SyncReport {
-        SessionSync(dryRun: dryRun, stateFile: sandbox.stateFile).run(profiles ?? [personal, work], running: running)
+        SessionSync(dryRun: dryRun, stateFile: sandbox.stateFile, records: records)
+            .run(profiles ?? [personal, work], running: running)
     }
 
     func testCopiesSessionsIntoTheOtherAccount() throws {
@@ -120,5 +123,35 @@ final class SessionSyncTests: XCTestCase {
         try sandbox.session(1, in: personalDir, activity: 100)
 
         XCTAssertEqual(sync(profiles: [personal, fresh]).participants, 1)
+    }
+
+    func testUnchangedRecordsAreNotParsedAgain() throws {
+        let one = try sandbox.session(1, in: personalDir, activity: 100)
+        try sandbox.session(2, in: workDir, activity: 100)
+        // The first run reads the originals, the second the copies it wrote.
+        _ = sync()
+        _ = sync()
+        let parsed = records.parses
+
+        for _ in 0..<3 { XCTAssertEqual(sync().added + sync().updated, 0) }
+        XCTAssertEqual(records.parses, parsed, "nothing changed, so nothing is read again")
+
+        try sandbox.session(1, in: personalDir, activity: 500, extra: ["title": "newer"])
+        XCTAssertEqual(sync().updated, 1)
+        XCTAssertEqual(try sandbox.record(one, in: workDir)["title"] as? String, "newer")
+        XCTAssertEqual(records.parses, parsed + 1, "only the changed record; its copy is read on the next run")
+    }
+
+    func testRemovedRecordsAreForgotten() throws {
+        let one = try sandbox.session(1, in: personalDir, activity: 100)
+        _ = sync()
+        _ = sync()
+        XCTAssertEqual(records.count, 2)
+
+        try FileManager.default.removeItem(at: personalDir.appendingPathComponent(one))
+        try FileManager.default.removeItem(at: workDir.appendingPathComponent(one))
+        _ = sync()
+
+        XCTAssertEqual(records.count, 0)
     }
 }
