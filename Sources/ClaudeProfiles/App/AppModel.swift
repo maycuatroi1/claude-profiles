@@ -171,6 +171,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func primeStatuses() {
+        _ = watcher.poll(sessions)
+        updateStatuses(sessions)
+    }
+
     private func updateStatuses(_ open: [String: [RunningSession]]) {
         var next: [String: SessionStatus] = [:]
         for (profileID, list) in open {

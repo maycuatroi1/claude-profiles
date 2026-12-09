@@ -48,7 +48,8 @@ final class WindowTags {
             let size = size(of: profile)
             let frame = WindowLayout.tagFrame(size: size, window: window.frame, screens: screens)
             let target = WindowLayout.flipped(frame, mainHeight: mainHeight)
-            let behind = (depths[CGWindowID(entry.panel.windowNumber)] ?? .max) > window.depth
+            let number = entry.panel.windowNumber
+            let behind = (number > 0 ? depths[CGWindowID(number)] : nil).map { $0 > window.depth } ?? true
             if entry.panel.frame != target { entry.panel.setFrame(target, display: true) }
             if reorder || behind { entry.panel.order(.above, relativeTo: Int(window.id)) }
         }
