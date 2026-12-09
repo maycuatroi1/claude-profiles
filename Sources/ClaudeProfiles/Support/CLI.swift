@@ -22,7 +22,7 @@ enum CLI {
           ClaudeProfiles --arrange           place the running profiles side by side (asks the menu bar app)
           ClaudeProfiles --waiting           show or hide the open sessions panel (asks the menu bar app)
           ClaudeProfiles --render-icon DIR   write the app iconset (used by the installer)
-          ClaudeProfiles --snapshot PNG [--dark]  draw the menu window to a PNG, to check the layout
+          ClaudeProfiles --snapshot PNG [--dark] [--waiting]  draw the menu window, or the open sessions panel, to a PNG
         """
 
     static func run(_ args: [String]) -> Int32 {
@@ -54,7 +54,7 @@ enum CLI {
         case "--snapshot":
             guard args.count > 1 else { return fail("--snapshot needs a .png path") }
             return MainActor.assumeIsolated {
-                snapshot(to: URL(fileURLWithPath: args[1]), dark: args.contains("--dark"))
+                snapshot(to: URL(fileURLWithPath: args[1]), dark: args.contains("--dark"), waiting: args.contains("--waiting"))
             }
         default:
             print(usage)
@@ -210,10 +210,11 @@ enum CLI {
 
     /// Draw the menu window offscreen, with the real profiles, into a PNG.
     @MainActor
-    static func snapshot(to url: URL, dark: Bool) -> Int32 {
+    static func snapshot(to url: URL, dark: Bool, waiting: Bool = false) -> Int32 {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        if waiting { return snapshotWaiting(to: url) }
         // The menu bar window draws its own material and frame; offscreen there
         // is neither, so draw a rounded panel with a soft shadow around it.
         let view = ContentView().environmentObject(AppModel(live: false))
@@ -246,6 +247,26 @@ enum CLI {
         else { return fail("Claude Profiles is not running; start it first") }
         DistributedNotificationCenter.default().postNotificationName(
             Notification.Name(command), object: nil, userInfo: nil, deliverImmediately: true)
+        return 0
+    }
+
+    @MainActor
+    static func snapshotWaiting(to url: URL) -> Int32 {
+        let model = AppModel(live: false)
+        model.primeStatuses()
+        let host = NSHostingView(
+            rootView: WaitingView(onOpen: { _ in }).environmentObject(model).environmentObject(WaitingState())
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.6)))
+        host.frame = NSRect(origin: .zero, size: WaitingView.panelSize)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return fail("no bitmap") }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return fail("no png") }
+        do { try png.write(to: url) } catch { return fail(error.localizedDescription) }
+        print(url.path)
         return 0
     }
 
