@@ -5,6 +5,7 @@ import UserNotifications
 enum CLI {
     static let commands: Set<String> = [
         "--help", "-h", "--version", "--list", "--sessions", "--watch", "--notify-test", "--open", "--sync", "--render-icon", "--snapshot",
+        "--arrange", "--waiting",
     ]
 
     static let usage = """
@@ -18,6 +19,8 @@ enum CLI {
           ClaudeProfiles --notify-test       post a test notification and print the permission
           ClaudeProfiles --open <profile>    switch to a profile (id or name)
           ClaudeProfiles --sync [--dry-run]  copy Code session records between profiles
+          ClaudeProfiles --arrange           place the running profiles side by side (asks the menu bar app)
+          ClaudeProfiles --waiting           show or hide the open sessions panel (asks the menu bar app)
           ClaudeProfiles --render-icon DIR   write the app iconset (used by the installer)
           ClaudeProfiles --snapshot PNG [--dark]  draw the menu window to a PNG, to check the layout
         """
@@ -39,6 +42,10 @@ enum CLI {
             return open(args.dropFirst().joined(separator: " "))
         case "--sync":
             sync(dryRun: args.contains("--dry-run"))
+        case "--arrange":
+            return ask(Commands.arrange)
+        case "--waiting":
+            return ask(Commands.waiting)
         case "--render-icon":
             guard args.count > 1 else { return fail("--render-icon needs a folder") }
             do { try IconRenderer.writeIconset(to: URL(fileURLWithPath: args[1], isDirectory: true)) } catch {
@@ -193,9 +200,11 @@ enum CLI {
 
     static func sync(dryRun: Bool) {
         let settings = ProfileStore.load()
-        let report = SessionSync(dryRun: dryRun)
+        let report = SessionSync(dryRun: dryRun, keepDays: settings.keepSessionDays)
             .run(settings.profiles, running: ClaudeInstances.runningIDs(settings.profiles))
-        print("\(dryRun ? "dry run: " : "")added \(report.added), updated \(report.updated), profiles \(report.participants)")
+        print(
+            "\(dryRun ? "dry run: " : "")added \(report.added), updated \(report.updated), set aside \(report.aged), "
+                + "profiles \(report.participants)")
         for problem in report.problems { FileHandle.standardError.write(Data("problem: \(problem)\n".utf8)) }
     }
 
@@ -228,6 +237,15 @@ enum CLI {
         guard let png = rep.representation(using: .png, properties: [:]) else { return fail("no png") }
         do { try png.write(to: url) } catch { return fail(error.localizedDescription) }
         print(url.path)
+        return 0
+    }
+
+    static func ask(_ command: String) -> Int32 {
+        let id = "tech.omelet.ClaudeProfiles"
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { !$0.isTerminated })
+        else { return fail("Claude Profiles is not running; start it first") }
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name(command), object: nil, userInfo: nil, deliverImmediately: true)
         return 0
     }
 

@@ -27,6 +27,7 @@ struct ClaudeProfilesApp: App {
             } else {
                 Image(systemName: "person.2.circle")
             }
+            if model.waitingCount > 0 { Text("\(model.waitingCount)") }
         }
         .menuBarExtraStyle(.window)
     }

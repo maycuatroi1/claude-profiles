@@ -16,6 +16,7 @@ enum Paths {
 
     static var configFile: URL { supportDir.appendingPathComponent("profiles.json") }
     static var stateFile: URL { supportDir.appendingPathComponent("sync-state.json") }
+    static var agedDir: URL { supportDir.appendingPathComponent("Aged", isDirectory: true) }
     static var newProfilesDir: URL { supportDir.appendingPathComponent("Profiles", isDirectory: true) }
 
     /// Claude's own data folder: what a Claude started without
@@ -49,4 +50,10 @@ func readJSONObject(_ url: URL) -> [String: Any]? {
 func makePrivateDirectory(_ url: URL) throws {
     try FileManager.default.createDirectory(
         at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+}
+
+// The menu bar app listens for these, so the command line reaches the running copy and its permissions.
+enum Commands {
+    static let arrange = "tech.omelet.ClaudeProfiles.arrange"
+    static let waiting = "tech.omelet.ClaudeProfiles.waiting"
 }

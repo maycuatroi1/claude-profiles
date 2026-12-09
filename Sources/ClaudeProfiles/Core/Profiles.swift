@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct Profile: Codable, Identifiable, Equatable {
@@ -36,8 +37,31 @@ struct ProfileSettings: Codable {
     var cycleHotKey: Bool?
     /// This app's own notifications for Code sessions; on unless turned off.
     var notifySessions: Bool?
+    /// nil or 0 shares every session.
+    var keepSessionDays: Int?
+    var windowTags: Bool?
+    var waitingHotKey: Bool?
+    var arrangedFrames: [String: ArrangedFrame]?
 
     var others: OthersOnSwitch { othersOnSwitch ?? (closeOthersOnSwitch == true ? .quit : .keep) }
+}
+
+/// A window frame in screen points, origin at the top left of the main
+/// display, as the Accessibility API takes it.
+struct ArrangedFrame: Codable, Equatable {
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+
+    init(_ rect: CGRect) {
+        x = rect.origin.x
+        y = rect.origin.y
+        width = rect.width
+        height = rect.height
+    }
+
+    var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }
 
 enum ProfileCycle {

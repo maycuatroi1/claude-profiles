@@ -54,12 +54,30 @@ struct ContentView: View {
             }
             Spacer()
             Button {
+                model.toggleWaiting()
+            } label: {
+                Image(systemName: "list.bullet.rectangle")
+            }
+            .buttonStyle(.borderless)
+            .help("Open sessions (⌃⌥`)")
+            .accessibilityLabel("Open sessions")
+            Button {
+                model.arrange()
+            } label: {
+                Image(systemName: "rectangle.split.3x1")
+            }
+            .buttonStyle(.borderless)
+            .help("Arrange windows")
+            .accessibilityLabel("Arrange windows")
+            .disabled(model.running.isEmpty)
+            Button {
                 model.refresh()
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
             .buttonStyle(.borderless)
             .help("Refresh")
+            .accessibilityLabel("Refresh")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -110,6 +128,8 @@ struct ContentView: View {
                     .controlSize(.small)
                 }
             }
+            Toggle("Profile name on each window", isOn: $model.windowTagsOn)
+            Toggle("⌃⌥` shows open sessions", isOn: $model.waitingHotKey)
             Toggle("⌃⌥⇥ rotates through profiles", isOn: $model.cycleHotKey)
             Toggle("Open at login", isOn: $model.launchAtLogin)
             HStack {

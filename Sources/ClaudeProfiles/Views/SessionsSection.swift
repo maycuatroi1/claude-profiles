@@ -55,7 +55,7 @@ struct SessionsSection: View {
                     Button {
                         model.open(group.profile, session: session.id)
                     } label: {
-                        SessionRow(session: session)
+                        SessionRow(session: session, status: model.statuses["\(group.profile.id)/\(session.id)"])
                     }
                     .buttonStyle(RowButtonStyle())
                     .help("Open in \(group.profile.name)")
@@ -67,9 +67,16 @@ struct SessionsSection: View {
 
 private struct SessionRow: View {
     let session: RunningSession
+    let status: SessionStatus?
 
     var body: some View {
         HStack(spacing: 8) {
+            if let status, status.waitsForYou {
+                Image(systemName: status.symbol)
+                    .foregroundStyle(status.color)
+                    .help(status.title)
+                    .accessibilityLabel(status.title)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(session.title).font(.system(size: 12)).lineLimit(1)
                 if let cwd = session.cwd {

@@ -19,6 +19,19 @@ struct SyncSection: View {
                     Button("Sync") { model.sync() }.controlSize(.small)
                 }
             }
+            HStack {
+                Text("Share sessions active in").font(.system(size: 12))
+                Spacer()
+                Picker("Share sessions active in", selection: $model.keepSessionDays) {
+                    Text("Last 7 days").tag(7)
+                    Text("Last 14 days").tag(14)
+                    Text("Last 30 days").tag(30)
+                    Text("Any time").tag(0)
+                }
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+            }
             Text(
                 "New sessions are copied right away. A profile gets changes to sessions it already has "
                     + "only while it is closed, so restart it to see them. Chat tab history lives on "

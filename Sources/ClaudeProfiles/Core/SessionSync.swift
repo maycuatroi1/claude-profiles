@@ -4,16 +4,40 @@ import Foundation
 struct SyncReport {
     var added = 0
     var updated = 0
+    var aged = 0
     var participants = 0
     var problems: [String] = []
 
     var summary: String {
         if participants < 2 { return "Turn on sharing in two or more profiles" }
-        if added == 0 && updated == 0 { return "In sync" }
+        if added == 0 && updated == 0 && aged == 0 { return "In sync" }
         var parts: [String] = []
         if added > 0 { parts.append("+\(added) new") }
         if updated > 0 { parts.append("\(updated) updated") }
+        if aged > 0 { parts.append("\(aged) older copies set aside") }
         return parts.joined(separator: ", ")
+    }
+}
+
+struct SyncState: Codable, Equatable {
+    var held: [String: [String]] = [:]
+    var aged: [String: [String]] = [:]
+
+    init(held: [String: [String]] = [:], aged: [String: [String]] = [:]) {
+        self.held = held
+        self.aged = aged
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let legacy = try? container.decode([String: [String]].self) {
+            self.init(held: legacy)
+        } else {
+            let keyed = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(
+                held: try keyed.decodeIfPresent([String: [String]].self, forKey: .held) ?? [:],
+                aged: try keyed.decodeIfPresent([String: [String]].self, forKey: .aged) ?? [:])
+        }
     }
 }
 
@@ -26,13 +50,34 @@ struct SyncReport {
 ///   running Claude keeps its sessions in memory and would write over it.
 /// - `bridgeSessionIds` (Remote Control links) belong to one account and are
 ///   dropped when a record crosses to a different account.
+/// - With `keepDays`, a session quiet for longer is not copied, and a closed
+///   profile sets its copy aside when another profile keeps the record, so
+///   each Claude loads fewer records. It comes back once the session is
+///   active again.
 struct SessionSync {
     var dryRun = false
     /// Which records each profile has held, so a removal there sticks.
     var stateFile = Paths.stateFile
     /// Parsed records, kept between runs so an unchanged file is not read again.
     var records = SessionRecords.shared
+    var keepDays: Int?
+    var agedDir = Paths.agedDir
+    var now = Date()
     private let fm = FileManager.default
+
+    static let agedRetention: TimeInterval = 7 * 86400
+
+    init(
+        dryRun: Bool = false, keepDays: Int? = nil, stateFile: URL = Paths.stateFile,
+        records: SessionRecords = .shared, agedDir: URL = Paths.agedDir, now: Date = Date()
+    ) {
+        self.dryRun = dryRun
+        self.keepDays = keepDays.flatMap { $0 > 0 ? $0 : nil }
+        self.stateFile = stateFile
+        self.records = records
+        self.agedDir = agedDir
+        self.now = now
+    }
 
     struct Endpoint {
         let profile: Profile
@@ -69,11 +114,12 @@ struct SessionSync {
                 }
             }
             let targetRunning = running.contains(target.profile.id)
-            let known = Set(state[target.profile.id] ?? [])
+            let known = Set(state.held[target.profile.id] ?? [])
+            var aged = Set(state.aged[target.profile.id] ?? [])
             for source in endpoints where source.profile.id != target.profile.id {
                 for name in (held[source.profile.id] ?? []).sorted() {
                     let exists = held[target.profile.id]?.contains(name) == true
-                    if !exists && known.contains(name) { continue }
+                    if !exists && known.contains(name) && !aged.contains(name) { continue }
                     if exists && targetRunning { continue }
                     let destination = target.dir.appendingPathComponent(name)
                     // Compare the remembered summaries; parse only files that changed.
@@ -83,6 +129,8 @@ struct SessionSync {
                         guard let current = records.read(destination), current.accepted(as: name),
                             (record.lastActivityAt ?? 0) > (current.lastActivityAt ?? 0)
                         else { continue }
+                    } else if !isRecent(record) {
+                        continue
                     }
                     do {
                         // Read the whole record only to copy it, which is rare.
@@ -92,7 +140,28 @@ struct SessionSync {
                         }
                         guard copied else { continue }
                         if exists { report.updated += 1 } else { report.added += 1 }
-                        if !dryRun { held[target.profile.id, default: []].insert(name) }
+                        if !dryRun {
+                            held[target.profile.id, default: []].insert(name)
+                            aged.remove(name)
+                        }
+                    } catch {
+                        report.problems.append("\(name): \(error.localizedDescription)")
+                    }
+                }
+            }
+            if keepDays != nil && !targetRunning {
+                for name in (held[target.profile.id] ?? []).sorted() {
+                    guard let record = records.read(target.dir.appendingPathComponent(name)), record.accepted(as: name),
+                        !isRecent(record),
+                        let keeper = keeper(of: name, endpoints: endpoints, held: held), keeper != target.profile.id
+                    else { continue }
+                    do {
+                        try setAside(target.dir.appendingPathComponent(name), profile: target.profile.id)
+                        report.aged += 1
+                        if !dryRun {
+                            held[target.profile.id]?.remove(name)
+                            aged.insert(name)
+                        }
                     } catch {
                         report.problems.append("\(name): \(error.localizedDescription)")
                     }
@@ -101,12 +170,54 @@ struct SessionSync {
             // Remember every record this profile has held, so one removed here
             // stays removed; forget names no profile holds any more.
             if !dryRun {
-                state[target.profile.id] = known.union(Self.sessionFiles(target.dir)).intersection(everywhere).sorted()
+                state.held[target.profile.id] = known.union(Self.sessionFiles(target.dir)).intersection(everywhere).sorted()
+                state.aged[target.profile.id] = aged.intersection(everywhere).sorted()
             }
         }
-        if !dryRun { saveState(state) }
+        if !dryRun {
+            saveState(state)
+            purgeAged()
+        }
         for endpoint in endpoints { records.prune(endpoint.dir, keeping: Set(Self.sessionFiles(endpoint.dir))) }
         return report
+    }
+
+    private func isRecent(_ record: SessionRecord) -> Bool {
+        guard let keepDays else { return true }
+        let cutoff = (now.timeIntervalSince1970 - Double(keepDays) * 86400) * 1000
+        return (record.lastActivityAt ?? 0) >= cutoff
+    }
+
+    private func keeper(of name: String, endpoints: [Endpoint], held: [String: Set<String>]) -> String? {
+        let holders = endpoints.enumerated().filter { held[$0.element.profile.id]?.contains(name) == true }
+        guard holders.count > 1 else { return nil }
+        let ranked = holders.map { index, endpoint in
+            (id: endpoint.profile.id, index: index,
+             activity: records.read(endpoint.dir.appendingPathComponent(name))?.lastActivityAt ?? 0)
+        }
+        return ranked.min { $0.activity != $1.activity ? $0.activity > $1.activity : $0.index < $1.index }?.id
+    }
+
+    private func setAside(_ file: URL, profile: String) throws {
+        guard !dryRun else { return }
+        let folder = agedDir.appendingPathComponent(profile, isDirectory: true)
+        try makePrivateDirectory(folder)
+        let destination = folder.appendingPathComponent(file.lastPathComponent)
+        try? fm.removeItem(at: destination)
+        try fm.moveItem(at: file, to: destination)
+        // A rename keeps the old modification date; the purge counts from the move.
+        try fm.setAttributes([.modificationDate: now], ofItemAtPath: destination.path)
+    }
+
+    private func purgeAged() {
+        guard let folders = try? fm.contentsOfDirectory(at: agedDir, includingPropertiesForKeys: nil) else { return }
+        for folder in folders {
+            let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            for file in files {
+                let moved = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                if let moved, now.timeIntervalSince(moved) > Self.agedRetention { try? fm.removeItem(at: file) }
+            }
+        }
     }
 
     private func endpoint(_ profile: Profile) -> Endpoint? {
@@ -144,14 +255,14 @@ struct SessionSync {
         return true
     }
 
-    private func loadState() -> [String: [String]] {
+    private func loadState() -> SyncState {
         guard let data = try? Data(contentsOf: stateFile),
-            let state = try? JSONDecoder().decode([String: [String]].self, from: data)
-        else { return [:] }
+            let state = try? JSONDecoder().decode(SyncState.self, from: data)
+        else { return SyncState() }
         return state
     }
 
-    private func saveState(_ state: [String: [String]]) {
+    private func saveState(_ state: SyncState) {
         try? makePrivateDirectory(stateFile.deletingLastPathComponent())
         try? JSONEncoder().encode(state).write(to: stateFile, options: .atomic)
     }
