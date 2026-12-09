@@ -29,6 +29,7 @@ enum WindowFrames {
         guard let position = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size) else {
             return false
         }
+        AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         // Size, position, size again: moving to another display can clamp the
         // first size to the old display.
         AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, extent)

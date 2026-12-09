@@ -27,6 +27,16 @@ final class SessionWatcher {
         var since: Date
         var size: UInt64
         var modified: Date
+        var changed: Date
+
+        init(state: State, observed: State, since: Date, size: UInt64, modified: Date) {
+            self.state = state
+            self.observed = observed
+            self.since = since
+            self.size = size
+            self.modified = modified
+            changed = since
+        }
     }
 
     let projectsDir: URL
@@ -70,7 +80,7 @@ final class SessionWatcher {
             let modified = attributes[.modificationDate] as? Date ?? .distantPast
             guard var track = tracks[url] else {
                 let state = Self.tailState(url) ?? .working
-                tracks[url] = Track(state: state, observed: state, since: now, size: size, modified: modified)
+                tracks[url] = Track(state: state, observed: state, since: modified, size: size, modified: modified)
                 continue
             }
             if size != track.size || modified != track.modified {
@@ -84,6 +94,7 @@ final class SessionWatcher {
             if track.observed != track.state && now.timeIntervalSince(track.since) >= settle {
                 let before = track.state
                 track.state = track.observed
+                track.changed = track.since
                 if track.state == .idle && before == .working { events.append(Event(kind: .finished, session: session)) }
                 if track.state == .asking { events.append(Event(kind: .asking, session: session)) }
             }
@@ -97,7 +108,15 @@ final class SessionWatcher {
 
     /// Where a session stood at the last poll; nil before its first one.
     func state(of session: RunningSession) -> State? {
-        session.cliSessionID.flatMap { transcripts[$0] }.flatMap { tracks[$0]?.state }
+        track(of: session)?.state
+    }
+
+    func change(of session: RunningSession) -> (state: State, changed: Date)? {
+        track(of: session).map { ($0.state, $0.changed) }
+    }
+
+    private func track(of session: RunningSession) -> Track? {
+        session.cliSessionID.flatMap { transcripts[$0] }.flatMap { tracks[$0] }
     }
 
     /// ~/.claude/projects/<folder>/<cliSessionId>.jsonl, remembered once

@@ -40,7 +40,8 @@ enum Launcher {
         if mode == .quit {
             for app in others { _ = await terminate(app) }
         }
-        _ = SessionSync().run(settings.profiles, running: ClaudeInstances.runningIDs(settings.profiles))
+        _ = SessionSync(keepDays: settings.keepSessionDays)
+            .run(settings.profiles, running: ClaudeInstances.runningIDs(settings.profiles))
         let app = try await launch(profile)
         if mode == .hide {
             if let frame { await WindowFrames.place(app, at: frame) }
